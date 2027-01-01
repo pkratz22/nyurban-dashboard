@@ -1,0 +1,20 @@
+{
+  "status": "Success",
+  "result": [
+    {
+      "TeamID": 101,
+      "TeamName": "Hardwood Heroes",
+      "SeasonDescription": "Fall Basketball 2026"
+    },
+    {
+      "TeamID": 101,
+      "TeamName": "Hardwood Heroes",
+      "SeasonDescription": "Fall Basketball 2026"
+    },
+    {
+      "TeamID": 87,
+      "TeamName": "Hardwood Heroes",
+      "SeasonDescription": "Spring Basketball 2026"
+    }
+  ]
+}

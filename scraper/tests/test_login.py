@@ -1,57 +1,126 @@
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
+
+import pytest
 
 import login
 
 
-def test_request_retries_server_errors_then_returns_success():
-    session = Mock()
-    session.get.side_effect = [Mock(status_code=503), Mock(status_code=200, text="ok")]
+def _client_for_login(payload):
+    client = login.PortalClient("test-user", "test-password")
+    client._context = Mock()
+    client._page = Mock()
+    response = Mock(ok=True, status=200)
+    response.json.return_value = payload
+    client._page.wait_for_event.return_value = response
+    return client, response
+
+
+def _api_response(payload, status=200):
+    response = Mock(ok=(200 <= status < 300), status=status, headers={})
+    response.json.return_value = payload
+    return response
+
+
+def test_from_environment_requires_both_credentials(monkeypatch):
+    monkeypatch.delenv("NYURBAN_USERNAME", raising=False)
+    monkeypatch.delenv("NYURBAN_PASSWORD", raising=False)
+
+    with pytest.raises(login.PortalError, match="must be set"):
+        login.PortalClient.from_environment()
+
+
+def test_authenticate_waits_for_user_to_complete_login_form():
+    client, response = _client_for_login({"status": "Success"})
+    labels = [Mock(), Mock()]
+    client._page.get_by_label.side_effect = labels
+
+    with patch.object(client, "_get_result") as get_result:
+        client._authenticate()
+
+    client._page.goto.assert_called_once_with(login.LOGIN_URL, wait_until="domcontentloaded")
+    assert client._page.get_by_label.call_args_list == [
+        call("Username:"),
+        call("Password:"),
+    ]
+    assert labels[0].fill.call_args == call("test-user")
+    assert labels[1].fill.call_args == call("test-password")
+    client._page.wait_for_event.assert_called_once()
+    predicate = client._page.wait_for_event.call_args.kwargs["predicate"]
+    assert predicate(SimpleNamespace(url=login.LOGIN_API_URL))
+    get_result.assert_called_once_with("verifyAuth", require_result=False)
+
+
+def test_headless_mode_fails_before_launching_browser():
+    client = login.PortalClient("u", "p", headless=True)
+
+    with patch.object(login, "sync_playwright") as start:
+        with pytest.raises(login.PortalError, match="interactive reCAPTCHA"):
+            client.__enter__()
+
+    start.assert_not_called()
+
+
+def test_authenticate_reports_password_reset_without_echoing_email():
+    client, _ = _client_for_login({
+        "status": "Error",
+        "passwordResetFor": "private@example.com",
+    })
+
+    with pytest.raises(login.PortalError, match="password reset") as error:
+        client._authenticate()
+
+    assert "private@example.com" not in str(error.value)
+
+
+def test_authenticate_rejects_failed_login():
+    client, _ = _client_for_login({"status": "Error", "message": "private response"})
+
+    with pytest.raises(login.PortalError, match="reCAPTCHA"):
+        client._authenticate()
+
+
+def test_get_result_retries_rate_limit_then_returns_result():
+    client = login.PortalClient("u", "p")
+    client._context = Mock()
+    success = _api_response({"status": "Success", "result": [{"TeamID": 101}]})
+    rate_limited = Mock(status=429, headers={"retry-after": "7"})
+    client._context.request.get.side_effect = [rate_limited, success]
+
     with patch.object(login.time, "sleep") as sleep:
-        response = login.get(session, "https://example.test", timeout=10)
-    assert response.status_code == 200
-    assert session.get.call_args_list == [call("https://example.test", timeout=10)] * 2
-    sleep.assert_called_once_with(5)
+        assert client._get_result(login.TEAM_LIST_ENDPOINT) == [{"TeamID": 101}]
 
-
-def test_request_returns_final_server_error_after_all_retries():
-    session = Mock()
-    final = Mock(status_code=503)
-    session.get.side_effect = [Mock(status_code=503) for _ in range(4)] + [final]
-    with patch.object(login.time, "sleep"):
-        assert login.get(session, "https://example.test") is final
-    assert session.get.call_count == 5
-
-
-def test_request_honors_retry_after_for_rate_limits():
-    session = Mock()
-    session.get.side_effect = [Mock(status_code=429, headers={"Retry-After": "7"}), Mock(status_code=200)]
-    with patch.object(login.time, "sleep") as sleep:
-        assert login.get(session, "https://example.test").status_code == 200
+    assert client._context.request.get.call_args_list == [
+        call(f"{login.API_URL}/{login.TEAM_LIST_ENDPOINT}", timeout=60_000),
+    ] * 2
     sleep.assert_called_once_with(7)
 
 
-def test_post_uses_the_shared_request_wrapper():
-    session = Mock()
-    session.post.return_value = Mock(status_code=200)
-    login.post(session, "https://example.test", data={"key": "value"})
-    session.post.assert_called_once_with("https://example.test", data={"key": "value"})
-
-
-def test_login_posts_credentials_and_detects_success(monkeypatch, fixture_html):
-    monkeypatch.setenv("NYURBAN_USERNAME", "test-user")
-    monkeypatch.setenv("NYURBAN_PASSWORD", "test-password")
-    session = Mock()
-    with patch.object(login, "post", return_value=Mock(text="Welcome back")) as post:
-        assert login.login(session) is True
-    post.assert_called_once_with(
-        session, login.LOGIN_URL,
-        data={"ny_username": "test-user", "ny_password": "test-password", "submit": "login"},
-        allow_redirects=True,
+def test_get_result_does_not_expose_api_error_body():
+    client = login.PortalClient("u", "p")
+    client._context = Mock()
+    client._context.request.get.return_value = _api_response(
+        {"status": "Error", "message": "private response"}
     )
 
+    with pytest.raises(login.PortalError, match="rejected") as error:
+        client._get_result(login.TEAM_LIST_ENDPOINT)
 
-def test_login_returns_false_without_success_marker(monkeypatch):
-    monkeypatch.setenv("NYURBAN_USERNAME", "u")
-    monkeypatch.setenv("NYURBAN_PASSWORD", "p")
-    with patch.object(login, "post", return_value=Mock(text="Invalid credentials")):
-        assert login.login(Mock()) is False
+    assert "private response" not in str(error.value)
+
+
+def test_verify_auth_accepts_success_without_result():
+    client = login.PortalClient("u", "p")
+    client._context = Mock()
+    client._context.request.get.return_value = _api_response({"status": "Success"})
+
+    assert client._get_result("verifyAuth", require_result=False) is None
+
+
+def test_data_endpoint_requires_result():
+    client = login.PortalClient("u", "p")
+    client._context = Mock()
+    client._context.request.get.return_value = _api_response({"status": "Success"})
+
+    with pytest.raises(login.PortalError, match="missing its result"):
+        client._get_result(login.TEAM_LIST_ENDPOINT)

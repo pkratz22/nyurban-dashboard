@@ -1,14 +1,14 @@
-"""Pure HTML parsers for nyurban.com pages.
+"""Pure parsers for NYUrban portal responses and HTML pages.
 
 Nothing in this module touches the network or the filesystem: every function
-takes already-fetched HTML (or a BeautifulSoup node) and returns plain data.
+takes an already-fetched response (or a BeautifulSoup node) and returns plain data.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import datetime
-from urllib.parse import parse_qs, unquote_plus, urlparse
+from urllib.parse import parse_qs, urlencode, unquote_plus, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -68,6 +68,35 @@ def _season_label_from_option(option) -> tuple[str, str]:
 def parse_team_list(html: str) -> list[dict]:
     """Team-listing page -> [{name, url, team_id}] (deduplicated by team_id)."""
     return _extract_team_urls(BeautifulSoup(html, HTML_PARSER))
+
+
+def parse_portal_team_list(result) -> list[dict]:
+    """NYUrban portal team-list API result -> normalized team references."""
+    if not isinstance(result, list):
+        raise ValueError("team list must be an array")
+
+    teams = []
+    seen_ids = set()
+    for row in result:
+        if not isinstance(row, dict):
+            raise ValueError("team list entries must be objects")
+        team_id = str(row.get("TeamID", "")).strip()
+        name = row.get("TeamName")
+        season = row.get("SeasonDescription")
+        if not team_id or not isinstance(name, str) or not name.strip():
+            raise ValueError("team list entries require TeamID and TeamName")
+        if not isinstance(season, str) or not season.strip():
+            raise ValueError(f"team {team_id} is missing SeasonDescription")
+        if team_id in seen_ids:
+            continue
+        seen_ids.add(team_id)
+        teams.append({
+            "name": name.strip(),
+            "url": f"https://www.nyurban.com/profile/teams/details?{urlencode({'team_id': team_id})}",
+            "team_id": team_id,
+            "season_label": _normalize_site_season_label(season),
+        })
+    return teams
 
 
 def parse_season_labels(html: str) -> dict[str, str]:
@@ -523,5 +552,293 @@ def parse_team_page(html: str, team: dict) -> dict:
         "season_totals": _team_season_totals(tables),
         "standings": standings,
         "division_leaders": parse_division_leaders(tables),
+        "scraped_at": datetime.now().isoformat(),
+    }
+
+
+PORTAL_LEADER_FIELDS = {
+    "PlayerNumber": "no.",
+    "PlayerName": "name",
+    "TeamName": "team",
+    "FieldGoals": "fg",
+    "ThreePoints": "3pts",
+    "FreeThrows": "ft",
+    "TotalPoints": "pts",
+    "DivisionRank": "rank",
+    "GamesPlayed": "gp",
+    "PointAvg": "avg",
+    "RankAvg": "rank",
+    "RankThreePointers": "rank",
+    "RankFreeThrows": "rank",
+}
+
+
+def _portal_mapping(value, field: str) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{field} must be an object")
+    return value
+
+
+def _portal_list(value, field: str) -> list:
+    if not isinstance(value, list):
+        raise ValueError(f"{field} must be an array")
+    return value
+
+
+def _portal_optional_mapping(value, field: str) -> dict:
+    if value is None:
+        return {}
+    return _portal_mapping(value, field)
+
+
+def _portal_text(row: dict, field: str) -> str:
+    value = row.get(field)
+    if value is None or not str(value).strip():
+        raise ValueError(f"missing {field}")
+    return str(value).strip()
+
+
+def _portal_stat_player(row: dict) -> dict:
+    return {
+        "no.": row.get("PlayerNumber", ""),
+        "name": row.get("PlayerName", ""),
+        "fg": row.get("FieldGoals"),
+        "3pts": row.get("ThreePoints"),
+        "ft": row.get("FreeThrows"),
+        "total": row.get("TotalPoints"),
+    }
+
+
+def _portal_score_players(value, field: str) -> list[dict]:
+    players = _portal_mapping(value, field)
+    parsed = []
+    for row in players.values():
+        if not isinstance(row, dict):
+            raise ValueError(f"{field} entries must be objects")
+        parsed.append(_portal_stat_player(row))
+    return parsed
+
+
+def _portal_schedule_games(rows: list[dict]) -> list[dict]:
+    games = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("schedule entries must be objects")
+        opponent = str(row.get("OpponentName") or "").strip()
+        if not opponent or opponent == "*** No Game This Week":
+            continue
+        date = _portal_text(row, "Date")
+        result_raw = str(row.get("Result") or "").strip()
+        parsed_result = parse_result(result_raw)
+        games.append({
+            "date": date,
+            "time": str(row.get("Time") or "").strip(),
+            "location": str(row.get("_location_abbr") or row.get("GymID") or ""),
+            "gym_name": str(row.get("_gym_name") or ""),
+            "gym_address": str(row.get("_gym_address") or ""),
+            "opponent": opponent,
+            "result": result_raw,
+            **parsed_result,
+        })
+    return games
+
+
+def _portal_standings_games(rows, regular_season_gp: int) -> list[dict]:
+    parsed_games = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("opponent result entries must be objects")
+        result = parse_result(str(row.get("Result") or ""))
+        if not result["outcome"] or result["team_score"] is None:
+            continue
+        parsed_games.append({
+            "opponent": str(row.get("OpponentName") or ""),
+            "outcome": result["outcome"],
+            "pts_for": result["team_score"],
+            "pts_against": result["opp_score"],
+        })
+    return parsed_games[:regular_season_gp]
+
+
+def _portal_standings(
+    rows: list,
+    team_name: str,
+    schedule_rows: list,
+    opponent_results: dict,
+) -> tuple[list[dict], dict]:
+    standings = []
+    record = None
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("standings entries must be objects")
+        name = _portal_text(row, "TeamName")
+        try:
+            wins = int(row["Wins"])
+            losses = int(row["Losses"])
+            pct = float(row["Ratio"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"invalid standings record for {name}") from exc
+
+        if name == team_name:
+            game_rows = schedule_rows
+            record = {"wins": wins, "losses": losses}
+        else:
+            team_access = str(row.get("TeamWebAccess") or "")
+            game_rows = opponent_results.get(team_access, []) if team_access else []
+            if game_rows is None:
+                game_rows = []
+            if not isinstance(game_rows, list):
+                raise ValueError(f"opponent results for {name} must be an array")
+
+        standings.append({
+            "team": name,
+            "wins": wins,
+            "losses": losses,
+            "pct": f"{pct:.3f}",
+            "games": _portal_standings_games(game_rows, wins + losses),
+        })
+
+    if record is None:
+        record = {
+            "wins": sum(game["outcome"] == "W" for game in _portal_schedule_games(schedule_rows)),
+            "losses": sum(game["outcome"] == "L" for game in _portal_schedule_games(schedule_rows)),
+        }
+    return enrich_standings(standings), record
+
+
+def _portal_leader_rows(value, field: str) -> list[dict]:
+    rows = _portal_list(value, field)
+    parsed = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f"{field} entries must be objects")
+        parsed.append({
+            PORTAL_LEADER_FIELDS[key]: item
+            for key, item in row.items()
+            if key in PORTAL_LEADER_FIELDS
+        })
+    return parsed
+
+
+def _portal_division_leaders(value) -> dict:
+    stats = _portal_optional_mapping(value, "bbDivLeaderStats")
+    categories = {
+        "total_points": "totalPoints",
+        "scoring_avg": "pointsPerGame",
+        "three_pointers": "threePointers",
+        "free_throws": "freeThrows",
+    }
+    leaders = {}
+    for output_key, api_key in categories.items():
+        rows = stats.get(api_key)
+        if rows:
+            leaders[output_key] = _portal_leader_rows(rows, api_key)
+        elif rows is not None and not isinstance(rows, list):
+            raise ValueError(f"{api_key} must be an array")
+    return leaders
+
+
+def parse_portal_team_details(result, team: dict) -> dict:
+    """NYUrban portal team-detail API result -> existing dashboard record."""
+    detail = _portal_mapping(result, "team detail")
+    basic = _portal_mapping(detail.get("basicDetails"), "basicDetails")
+    team_name = _portal_text(basic, "TeamName")
+    schedule_rows = _portal_list(detail.get("schedule"), "schedule")
+    standings_rows = _portal_list(detail.get("standings"), "standings")
+    locations = _portal_optional_mapping(detail.get("locationsMap"), "locationsMap")
+    opponent_results = _portal_optional_mapping(
+        detail.get("opponentResultsMap"), "opponentResultsMap"
+    )
+
+    enriched_schedule_rows = []
+    for row in schedule_rows:
+        if not isinstance(row, dict):
+            raise ValueError("schedule entries must be objects")
+        gym_id = str(row.get("GymID") or "")
+        location = locations.get(gym_id, {})
+        if location is None:
+            location = {}
+        if not isinstance(location, dict):
+            raise ValueError(f"location details for {gym_id} must be an object")
+        enriched_schedule_rows.append({
+            **row,
+            "_location_abbr": location.get("GymAbbr", ""),
+            "_gym_name": location.get("GymName", ""),
+            "_gym_address": location.get("GymAddress", ""),
+        })
+
+    schedule = _portal_schedule_games(enriched_schedule_rows)
+    standings, record = _portal_standings(
+        standings_rows, team_name, schedule_rows, opponent_results
+    )
+
+    score_stats = _portal_optional_mapping(detail.get("bbScoreStats"), "bbScoreStats")
+    game_meta = _portal_optional_mapping(
+        score_stats.get("bbGameScoreMeta"), "bbGameScoreMeta"
+    )
+    game_scores = _portal_optional_mapping(
+        score_stats.get("bbGameScores"), "bbGameScores"
+    )
+    score_totals = _portal_optional_mapping(
+        score_stats.get("bbScoreTotals"), "bbScoreTotals"
+    )
+    schedule_results = {
+        (game["date"], game["opponent"]): game for game in schedule
+    }
+    box_scores = []
+    for game_id, raw_players in game_scores.items():
+        if not raw_players:
+            continue
+        meta = game_meta.get(game_id)
+        if not isinstance(meta, dict):
+            raise ValueError(f"missing metadata for box-score game {game_id}")
+        players = _portal_score_players(raw_players, f"bbGameScores.{game_id}")
+        date = str(meta.get("GameDate") or "")
+        opponent = str(meta.get("OpponentName") or "")
+        game_result = schedule_results.get((date, opponent), {}).get("result", "")
+        box_scores.append({
+            "date": date,
+            "gym": str(meta.get("GymName") or ""),
+            "opponent": opponent,
+            "result": game_result,
+            **parse_result(game_result),
+            "players": players,
+        })
+
+    season_totals = []
+    for row in score_totals.values():
+        if not isinstance(row, dict):
+            raise ValueError("bbScoreTotals entries must be objects")
+        if str(row.get("PlayerNumber") or "").lower() == "team":
+            continue
+        season_totals.append({
+            "no.": row.get("PlayerNumber", ""),
+            "name": row.get("PlayerName", ""),
+            "fg": row.get("FieldGoals"),
+            "3pts": row.get("ThreePoints"),
+            "ft": row.get("FreeThrows"),
+            "tot.": row.get("TotalPoints"),
+            "d.rank": row.get("DivisionRank"),
+            "gp": row.get("GamesPlayed"),
+            "avg.": row.get("PointAvg"),
+            "rank": row.get("RankAvg"),
+        })
+
+    return {
+        "team_name": team_name,
+        "team_id": str(team.get("team_id") or basic.get("TeamID") or ""),
+        "team_url": team.get("url", ""),
+        "season_label": (
+            team.get("season_label")
+            or _normalize_site_season_label(str(basic.get("SeasonDescription") or ""))
+            or infer_season_label(schedule)
+        ),
+        "division": str(basic.get("DivisionName") or ""),
+        "record": record,
+        "schedule": schedule,
+        "box_scores": box_scores,
+        "season_totals": season_totals,
+        "standings": standings,
+        "division_leaders": _portal_division_leaders(detail.get("bbDivLeaderStats")),
         "scraped_at": datetime.now().isoformat(),
     }
