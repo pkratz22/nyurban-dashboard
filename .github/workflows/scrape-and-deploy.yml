@@ -1,9 +1,7 @@
 name: Scrape & Deploy
 
 on:
-  schedule:
-    - cron: "0 6 * * *"   # runs daily at 6am UTC (2am ET)
-  workflow_dispatch:        # also lets you trigger it manually from GitHub
+  workflow_dispatch:
 
 jobs:
   scrape-and-deploy:
@@ -30,7 +28,7 @@ jobs:
           NYURBAN_USERNAME: ${{ secrets.NYURBAN_USERNAME }}
           NYURBAN_PASSWORD: ${{ secrets.NYURBAN_PASSWORD }}
         run: |
-          python scraper/scraper.py
+          python scraper/scraper.py --headless
           if [ ! -f web/data.json ]; then
             echo "ERROR: data.json was not created — scraper likely failed to login."
             exit 1

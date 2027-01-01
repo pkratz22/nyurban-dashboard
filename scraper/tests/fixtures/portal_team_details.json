@@ -1,0 +1,126 @@
+{
+  "status": "Success",
+  "result": {
+    "basicDetails": {
+      "TeamID": 101,
+      "TeamName": "Hardwood Heroes",
+      "TeamWebAccess": "heroes-access",
+      "SeasonDescription": "Fall Basketball 2026",
+      "DivisionName": "Open A"
+    },
+    "schedule": [
+      {
+        "Date": "10/05",
+        "GymID": "gym-12",
+        "Time": "7:00 PM",
+        "OpponentName": "Court Jesters",
+        "Result": "W 64-51"
+      },
+      {
+        "Date": "10/12",
+        "GymID": "gym-12",
+        "Time": "8:00 PM",
+        "OpponentName": "Net Ninjas",
+        "Result": "L 48-55"
+      },
+      {
+        "Date": "10/19",
+        "GymID": "gym-12",
+        "Time": "9:00 PM",
+        "OpponentName": "Rim Runners",
+        "Result": "W 70-60"
+      }
+    ],
+    "standings": [
+      {
+        "TeamName": "Hardwood Heroes",
+        "TeamWebAccess": "heroes-access",
+        "Wins": 2,
+        "Losses": 1,
+        "Ratio": 0.667
+      },
+      {
+        "TeamName": "Court Jesters",
+        "TeamWebAccess": "jesters-access",
+        "Wins": 1,
+        "Losses": 2,
+        "Ratio": 0.333
+      }
+    ],
+    "opponentResultsMap": {
+      "jesters-access": [
+        {
+          "OpponentName": "Hardwood Heroes",
+          "Result": "L 51-64"
+        },
+        {
+          "OpponentName": "Net Ninjas",
+          "Result": "W 61-52"
+        },
+        {
+          "OpponentName": "Rim Runners",
+          "Result": "L 53-57"
+        }
+      ]
+    },
+    "locationsMap": {
+      "gym-12": {
+        "GymAbbr": "PS12",
+        "GymName": "Public School 12 Gym",
+        "GymAddress": "123 Main St, New York"
+      }
+    },
+    "bbScoreStats": {
+      "bbGameScoreMeta": {
+        "game-1": {
+          "GameDate": "10/05",
+          "GymName": "Public School 12 Gym",
+          "OpponentName": "Court Jesters"
+        }
+      },
+      "bbGameScores": {
+        "game-1": {
+          "player-7": {
+            "PlayerNumber": "7",
+            "PlayerName": "Alex Example",
+            "FieldGoals": 8,
+            "ThreePoints": 2,
+            "FreeThrows": 3,
+            "TotalPoints": 21
+          }
+        }
+      },
+      "bbScoreTotals": {
+        "player-7": {
+          "PlayerNumber": "7",
+          "PlayerName": "Alex Example",
+          "FieldGoals": 14,
+          "ThreePoints": 3,
+          "FreeThrows": 5,
+          "TotalPoints": 36,
+          "DivisionRank": 1,
+          "GamesPlayed": 2,
+          "PointAvg": 18,
+          "RankAvg": 1
+        }
+      }
+    },
+    "bbDivLeaderStats": {
+      "totalPoints": [
+        {
+          "PlayerNumber": "7",
+          "PlayerName": "Alex Example",
+          "TeamName": "Hardwood Heroes",
+          "FieldGoals": 14,
+          "ThreePoints": 3,
+          "FreeThrows": 5,
+          "TotalPoints": 36,
+          "DivisionRank": 1
+        }
+      ],
+      "pointsPerGame": [],
+      "threePointers": [],
+      "freeThrows": []
+    }
+  }
+}

@@ -1,4 +1,6 @@
 """Parser tests driven by saved HTML pages in tests/fixtures/."""
+import json
+
 import pytest
 from bs4 import BeautifulSoup
 
@@ -22,6 +24,22 @@ def test_parse_season_labels_reads_select_options(fixture_html):
         "101": "Fall 2026",
         "87": "Spring 2026",
     }
+
+
+def test_parse_portal_team_list(fixture_html):
+    payload = json.loads(fixture_html("portal_team_list.json"))
+    teams = parsing.parse_portal_team_list(payload["result"])
+    assert [(team["team_id"], team["season_label"]) for team in teams] == [
+        ("101", "Fall 2026"),
+        ("87", "Spring 2026"),
+    ]
+    assert teams[0]["name"] == "Hardwood Heroes"
+    assert "team_id=101" in teams[0]["url"]
+
+
+def test_parse_portal_team_list_rejects_malformed_entries():
+    with pytest.raises(ValueError, match="TeamID and TeamName"):
+        parsing.parse_portal_team_list([{"TeamID": 101}])
 
 
 @pytest.mark.parametrize("raw,expected", [
@@ -140,3 +158,65 @@ def test_parse_team_page_preseason_has_no_stats(fixture_html):
     assert data["box_scores"] == [] and data["season_totals"] == []
     assert data["division_leaders"] == {}
     assert data["season_label"].startswith("Spring ")  # inferred from 03/07
+
+
+def test_parse_portal_team_details_preserves_dashboard_data_shape(fixture_html):
+    payload = json.loads(fixture_html("portal_team_details.json"))
+    team = {
+        "name": "Hardwood Heroes",
+        "team_id": "101",
+        "url": "/profile/teams/details?team_id=101",
+        "season_label": "Fall 2026",
+    }
+
+    data = parsing.parse_portal_team_details(payload["result"], team)
+
+    assert data["team_name"] == "Hardwood Heroes"
+    assert data["division"] == "Open A"
+    assert data["record"] == {"wins": 2, "losses": 1}
+    assert data["schedule"][0] == {
+        "date": "10/05",
+        "time": "7:00 PM",
+        "location": "PS12",
+        "gym_name": "Public School 12 Gym",
+        "gym_address": "123 Main St, New York",
+        "opponent": "Court Jesters",
+        "result": "W 64-51",
+        "outcome": "W",
+        "team_score": 64,
+        "opp_score": 51,
+        "forfeit": False,
+    }
+    assert data["standings"][0]["ppg"] == 63.0
+    assert data["box_scores"][0]["players"][0] == {
+        "no.": "7",
+        "name": "Alex Example",
+        "fg": 8,
+        "3pts": 2,
+        "ft": 3,
+        "total": 21,
+    }
+    assert data["season_totals"][0]["avg."] == 18
+    assert data["division_leaders"]["total_points"][0]["team"] == "Hardwood Heroes"
+    assert data["division_leaders"]["total_points"][0]["pts"] == 36
+
+
+def test_parse_portal_team_details_accepts_preseason_empty_stats():
+    detail = {
+        "basicDetails": {
+            "TeamID": 101,
+            "TeamName": "Hardwood Heroes",
+            "SeasonDescription": "Spring Basketball 2026",
+        },
+        "schedule": [],
+        "standings": [],
+    }
+    team = {"name": "Hardwood Heroes", "team_id": "101", "url": ""}
+
+    data = parsing.parse_portal_team_details(detail, team)
+
+    assert data["season_label"] == "Spring 2026"
+    assert data["record"] == {"wins": 0, "losses": 0}
+    assert data["box_scores"] == []
+    assert data["season_totals"] == []
+    assert data["division_leaders"] == {}
